@@ -18,9 +18,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import br.com.tocomfome.core.net.PanelApiClient
+import br.com.tocomfome.core.ota.OtaUpdateHost
 import br.com.tocomfome.core.theme.BrandRed
 import br.com.tocomfome.core.theme.ToComFomeTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -28,6 +31,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             ToComFomeTheme(darkTheme = true) {
+                OtaUpdateHost(appKey = "entregador", currentVersionCode = 1)
                 CourierAppRoot(
                     onToggleService = { online ->
                         val intent = Intent(this, LocationForegroundService::class.java)
@@ -64,6 +68,7 @@ private fun formatBrl(v: Double): String = "R$ " + String.format(Locale("pt", "B
 @Composable
 fun CourierAppRoot(onToggleService: (Boolean) -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var isOnline by remember { mutableStateOf(false) }
     var todayEarnings by remember { mutableStateOf(36.00) }
     var completedToday by remember { mutableStateOf(6) }
@@ -71,6 +76,25 @@ fun CourierAppRoot(onToggleService: (Boolean) -> Unit) {
     var secondsLeft by remember { mutableStateOf(30) }
     var activeRide by remember { mutableStateOf<DispatchOfferUi?>(null) }
     var rideStep by remember { mutableStateOf(RideStep.GOING_TO_RESTAURANT) }
+
+    // Busca ofertas reais do painel Render enquanto estiver Online e livre
+    LaunchedEffect(isOnline, activeRide, pendingOffer) {
+        while (isOnline && activeRide == null && pendingOffer == null) {
+            val remote = PanelApiClient.fetchPendingOffer()
+            if (remote != null) {
+                pendingOffer = DispatchOfferUi(
+                    offerId = remote.id,
+                    orderId = remote.orderId,
+                    restaurantName = remote.restaurantName,
+                    restaurantAddress = remote.restaurantAddress,
+                    customerAddress = remote.customerAddress,
+                    distanceKm = remote.distanceKm,
+                    payoutBrl = remote.payoutBrl
+                )
+            }
+            delay(4000L)
+        }
+    }
 
     // Contagem regressiva de 30s da oferta
     LaunchedEffect(pendingOffer?.offerId) {
@@ -169,9 +193,16 @@ fun CourierAppRoot(onToggleService: (Boolean) -> Unit) {
                     Button(
                         onClick = {
                             when (rideStep) {
-                                RideStep.GOING_TO_RESTAURANT -> rideStep = RideStep.AT_RESTAURANT
-                                RideStep.AT_RESTAURANT -> rideStep = RideStep.PICKED_UP
+                                RideStep.GOING_TO_RESTAURANT -> {
+                                    rideStep = RideStep.AT_RESTAURANT
+                                    scope.launch { PanelApiClient.updateDeliveryStatus(ride.orderId, "arrived_at_restaurant") }
+                                }
+                                RideStep.AT_RESTAURANT -> {
+                                    rideStep = RideStep.PICKED_UP
+                                    scope.launch { PanelApiClient.updateDeliveryStatus(ride.orderId, "picked_up") }
+                                }
                                 RideStep.PICKED_UP -> {
+                                    scope.launch { PanelApiClient.updateDeliveryStatus(ride.orderId, "delivered") }
                                     todayEarnings += ride.payoutBrl
                                     completedToday += 1
                                     activeRide = null
@@ -217,7 +248,11 @@ fun CourierAppRoot(onToggleService: (Boolean) -> Unit) {
 
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
-                            onClick = { pendingOffer = null },
+                            onClick = {
+                                val id = offer.offerId
+                                pendingOffer = null
+                                scope.launch { PanelApiClient.respondOffer(id, "decline") }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(54.dp),
@@ -227,9 +262,11 @@ fun CourierAppRoot(onToggleService: (Boolean) -> Unit) {
                         }
                         Button(
                             onClick = {
+                                val id = offer.offerId
                                 activeRide = offer
                                 rideStep = RideStep.GOING_TO_RESTAURANT
                                 pendingOffer = null
+                                scope.launch { PanelApiClient.respondOffer(id, "accept") }
                             },
                             modifier = Modifier
                                 .weight(1.4f)

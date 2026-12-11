@@ -26,8 +26,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import br.com.tocomfome.core.data.MockDeliveryRepository
 import br.com.tocomfome.core.model.*
+import br.com.tocomfome.core.net.PanelApiClient
+import br.com.tocomfome.core.ota.OtaUpdateHost
 import br.com.tocomfome.core.theme.BrandRed
 import br.com.tocomfome.core.theme.ToComFomeTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -35,6 +39,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             ToComFomeTheme(darkTheme = false) {
+                OtaUpdateHost(appKey = "cliente", currentVersionCode = 1)
                 CustomerAppRoot()
             }
         }
@@ -48,11 +53,31 @@ private fun formatBrl(value: Double): String =
 
 @Composable
 fun CustomerAppRoot() {
+    val scope = rememberCoroutineScope()
     var currentScreen by remember { mutableStateOf(CustomerScreen.HOME) }
     var selectedRestaurant by remember { mutableStateOf<Restaurant?>(null) }
     var cart by remember { mutableStateOf<List<CartItem>>(emptyList()) }
     var activeOrder by remember { mutableStateOf<Order?>(null) }
     var deliveryAddress by remember { mutableStateOf("Av. Coronel Rogério Borba, 210 - Centro, Reserva - PR") }
+
+    // Sincroniza status da cozinha ao vivo com o painel Render enquanto houver pedido ativo
+    LaunchedEffect(activeOrder?.id) {
+        val id = activeOrder?.id ?: return@LaunchedEffect
+        while (true) {
+            val remoteStatus = PanelApiClient.fetchOrderKitchenStatus(id)
+            if (remoteStatus != null) {
+                val mapped = when (remoteStatus) {
+                    "accepted" -> KitchenStatus.ACCEPTED
+                    "preparing" -> KitchenStatus.PREPARING
+                    "ready" -> KitchenStatus.READY
+                    "rejected" -> KitchenStatus.REJECTED
+                    else -> KitchenStatus.PENDING
+                }
+                activeOrder = activeOrder?.copy(kitchenStatus = mapped)
+            }
+            delay(4000L)
+        }
+    }
 
     when (currentScreen) {
         CustomerScreen.HOME -> CustomerHomeScreen(
@@ -87,21 +112,32 @@ fun CustomerAppRoot() {
                 onRemoveItem = { idx -> cart = cart.filterIndexed { i, _ -> i != idx } },
                 onConfirmOrder = { paymentMethod ->
                     val subtotal = cart.sumOf { it.lineTotal }
-                    val order = Order(
-                        id = "TCF-${(1000..9999).random()}",
-                        restaurantName = rest.name,
-                        items = cart,
-                        subtotal = subtotal,
-                        deliveryFee = rest.deliveryFee,
-                        total = subtotal + rest.deliveryFee,
-                        paymentMethod = paymentMethod,
-                        deliveryAddress = deliveryAddress,
-                        status = OrderStatus.PAID,
-                        kitchenStatus = KitchenStatus.PENDING
-                    )
-                    activeOrder = order
+                    val itemsSnapshot = cart
                     cart = emptyList()
-                    currentScreen = CustomerScreen.TRACKING
+                    scope.launch {
+                        val remoteId = PanelApiClient.createOrder(
+                            restaurantName = rest.name,
+                            address = deliveryAddress,
+                            payment = paymentMethod,
+                            items = itemsSnapshot,
+                            subtotal = subtotal,
+                            deliveryFee = rest.deliveryFee
+                        )
+                        val order = Order(
+                            id = remoteId ?: "TCF-${(1000..9999).random()}",
+                            restaurantName = rest.name,
+                            items = itemsSnapshot,
+                            subtotal = subtotal,
+                            deliveryFee = rest.deliveryFee,
+                            total = subtotal + rest.deliveryFee,
+                            paymentMethod = paymentMethod,
+                            deliveryAddress = deliveryAddress,
+                            status = OrderStatus.PAID,
+                            kitchenStatus = KitchenStatus.PENDING
+                        )
+                        activeOrder = order
+                        currentScreen = CustomerScreen.TRACKING
+                    }
                 }
             )
         }

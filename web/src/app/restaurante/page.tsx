@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type KitchenStatus = "pending" | "accepted" | "preparing" | "ready" | "rejected";
 type DeliveryMode = "auto_dispatch" | "own_courier";
@@ -98,29 +98,76 @@ export default function RestaurantPanelPage() {
   const [newItemPrice, setNewItemPrice] = useState("");
 
   const selected = orders.find((o) => o.id === selectedId) ?? orders[0];
+  const knownIdsRef = useRef<Set<string>>(new Set(INITIAL_ORDERS.map((o) => o.id)));
 
-  function updateOrder(id: string, patch: Partial<Order>) {
+  useEffect(() => {
+    let active = true;
+    async function syncOrders() {
+      try {
+        const res = await fetch("/api/orders", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!active || !Array.isArray(data.orders)) return;
+        const incoming: Order[] = data.orders;
+        const hasNew = incoming.some((o) => !knownIdsRef.current.has(o.id));
+        incoming.forEach((o) => knownIdsRef.current.add(o.id));
+        setOrders(incoming);
+        if (hasNew && soundEnabled) playAlertBeep();
+      } catch {
+        // Mantém estado atual em caso de oscilação de rede
+      }
+    }
+    syncOrders();
+    const timer = setInterval(syncOrders, 3000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [soundEnabled]);
+
+  async function updateOrder(id: string, patch: Partial<Order>) {
     setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, ...patch } : o)));
+    try {
+      await fetch("/api/orders", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id,
+          kitchenStatus: patch.kitchenStatus,
+          prepMinutes: patch.prepMinutes,
+          deliveryStatus: patch.deliveryMode === "own_courier" ? "own_courier" : undefined
+        })
+      });
+    } catch {
+      // Ignora erro transitório
+    }
   }
 
-  function simulateNewOrder() {
-    const num = Math.floor(1000 + Math.random() * 9000);
-    const created: Order = {
-      id: `TCF-${num}`,
-      customerName: "Maria Oliveira",
-      address: "Rua Marcílio Dias, 95 - Centro, Reserva - PR",
-      payment: "Pix (Pago)",
-      items: [{ name: "Smash Duplo Cheddar", qty: 1, price: 24.9 }],
-      subtotal: 24.9,
-      deliveryFee: 6.0,
-      total: 30.9,
-      kitchenStatus: "pending",
-      deliveryMode: "auto_dispatch",
-      createdAt: "Agora"
-    };
-    setOrders((prev) => [created, ...prev]);
-    setSelectedId(created.id);
-    if (soundEnabled) playAlertBeep();
+  async function simulateNewOrder() {
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          restaurantName: "Reserva Burger & Grill",
+          customerName: "Maria Oliveira",
+          address: "Rua Marcílio Dias, 95 - Centro, Reserva - PR",
+          payment: "Pix (Pago)",
+          items: [{ name: "Smash Duplo Cheddar", qty: 1, price: 24.9 }],
+          subtotal: 24.9,
+          deliveryFee: 6.0
+        })
+      });
+      if (res.ok) {
+        const { order } = await res.json();
+        knownIdsRef.current.add(order.id);
+        setOrders((prev) => [order, ...prev]);
+        setSelectedId(order.id);
+        if (soundEnabled) playAlertBeep();
+      }
+    } catch {
+      // Fallback silencioso
+    }
   }
 
   function addMenuItem() {
