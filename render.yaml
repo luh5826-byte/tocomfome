@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: tocomfome-web
+    runtime: node
+    rootDir: web
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm run start
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: NEXT_PUBLIC_MAPBOX_TOKEN
+        sync: false

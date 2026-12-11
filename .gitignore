@@ -1,0 +1,28 @@
+# Ambiente e segredos
+.env
+.env.local
+.env.*.local
+local.properties
+*.jks
+*.keystore
+google-services.json
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+*.log
+
+# Android / Gradle
+.gradle/
+build/
+**/build/
+*.apk
+*.aab
+.idea/
+*.iml
+
+# OS / Temp
+.DS_Store
+Thumbs.db
