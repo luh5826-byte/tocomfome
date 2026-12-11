@@ -1,11 +1,16 @@
 package br.com.tocomfome.entregador
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,18 +36,22 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             ToComFomeTheme(darkTheme = true) {
-                OtaUpdateHost(appKey = "entregador", currentVersionCode = 1)
+                OtaUpdateHost(appKey = "entregador", currentVersionCode = 2)
                 CourierAppRoot(
                     onToggleService = { online ->
                         val intent = Intent(this, LocationForegroundService::class.java)
-                        if (online) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                startForegroundService(intent)
+                        try {
+                            if (online) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    startForegroundService(intent)
+                                } else {
+                                    startService(intent)
+                                }
                             } else {
-                                startService(intent)
+                                stopService(intent)
                             }
-                        } else {
-                            stopService(intent)
+                        } catch (_: Exception) {
+                            // Evita crash caso o sistema bloqueie o serviço em segundo plano
                         }
                     }
                 )
@@ -70,6 +79,21 @@ fun CourierAppRoot(onToggleService: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isOnline by remember { mutableStateOf(false) }
+    var permissionHint by remember { mutableStateOf<String?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val hasLocation = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        isOnline = true
+        if (hasLocation) {
+            permissionHint = null
+            onToggleService(true)
+        } else {
+            permissionHint = "Online sem GPS em 2º plano (ative a permissão de localização nas configurações)."
+        }
+    }
     var todayEarnings by remember { mutableStateOf(36.00) }
     var completedToday by remember { mutableStateOf(6) }
     var pendingOffer by remember { mutableStateOf<DispatchOfferUi?>(null) }
@@ -136,11 +160,35 @@ fun CourierAppRoot(onToggleService: (Boolean) -> Unit) {
             }
         }
 
-        // Botão Online / Offline
+        // Botão Online / Offline (solicita permissão de localização no Android 14/15/16)
         Button(
             onClick = {
-                isOnline = !isOnline
-                onToggleService(isOnline)
+                if (isOnline) {
+                    isOnline = false
+                    permissionHint = null
+                    onToggleService(false)
+                } else {
+                    val hasFine = ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.ACCESS_FINE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val hasCoarse = ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.ACCESS_COARSE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasFine || hasCoarse) {
+                        isOnline = true
+                        permissionHint = null
+                        onToggleService(true)
+                    } else {
+                        val perms = buildList {
+                            add(Manifest.permission.ACCESS_FINE_LOCATION)
+                            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }.toTypedArray()
+                        permissionLauncher.launch(perms)
+                    }
+                }
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -155,6 +203,10 @@ fun CourierAppRoot(onToggleService: (Boolean) -> Unit) {
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 15.sp
             )
+        }
+
+        permissionHint?.let {
+            Text(it, color = Color(0xFFFFB300), fontSize = 12.sp)
         }
 
         // Corrida ativa

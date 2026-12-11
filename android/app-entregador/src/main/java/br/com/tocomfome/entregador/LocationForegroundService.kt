@@ -5,12 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 
 /**
- * Serviço em primeiro plano (ForegroundService) para manter o envio de GPS
- * do entregador ativo mesmo com a tela bloqueada no Android.
+ * Serviço em primeiro plano (ForegroundService) compatível com Android 14/15/16.
  */
 class LocationForegroundService : Service() {
 
@@ -26,8 +26,21 @@ class LocationForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = buildNotification()
-        startForeground(NOTIFICATION_ID, notification)
-        // Na integração final: iniciar FusedLocationProviderClient (5-10s) -> UPSERT courier_locations
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: SecurityException) {
+            // Sem permissão de localização concedida: encerra serviço sem derrubar o app
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
